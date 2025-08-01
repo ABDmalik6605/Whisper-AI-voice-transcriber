@@ -20,7 +20,7 @@ app.config['UPLOAD_FOLDER'] = 'uploads'
 app.config['SECRET_KEY'] = 'whisper-secret-key-2024'
 
 # Enable CORS for Next.js frontend
-CORS(app, origins=["http://localhost:3000"])
+CORS(app, origins=["http://localhost:3000"], supports_credentials=True)
 
 # Ensure upload directory exists
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
@@ -34,8 +34,8 @@ def load_model():
     global model, processor
     if model is None or processor is None:
         print("Loading Whisper model...")
-        processor = WhisperProcessor.from_pretrained(".")
-        model = WhisperForConditionalGeneration.from_pretrained(".")
+        processor = WhisperProcessor.from_pretrained("../models")
+        model = WhisperForConditionalGeneration.from_pretrained("../models")
         
         # Move to device
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -51,6 +51,7 @@ def allowed_file(filename):
 
 def transcribe_audio_file(audio_path, language=None, task="transcribe"):
     """Transcribe audio file using Whisper model."""
+    detected_language = None
     try:
         # Load model
         processor, model = load_model()
@@ -134,20 +135,24 @@ def transcribe_audio_file(audio_path, language=None, task="transcribe"):
         # Set forced decoder ids for specific language and task
         forced_decoder_ids = None
         if language and language.strip():
-            print(f"Using specified language: {language}")
             try:
                 forced_decoder_ids = processor.get_decoder_prompt_ids(
                     language=language, 
                     task=task
                 )
-                print(f"Forced decoder IDs set for language: {language}")
             except Exception as lang_error:
-                print(f"Error setting language {language}: {lang_error}")
                 # Continue without forced decoder ids
+                pass
         else:
-            print("No language specified, using auto-detection")
-            # For auto-detection, we don't set forced_decoder_ids
-            # This allows the model to detect the language automatically
+            # For auto-detection, we need to use the model's default forced_decoder_ids
+            # which includes null for language detection (position 1)
+            try:
+                # Get the default forced_decoder_ids from the model's generation config
+                # This should include the auto-detection setting
+                forced_decoder_ids = model.generation_config.forced_decoder_ids
+            except Exception as auto_error:
+                # Fallback to None
+                forced_decoder_ids = None
         
         # Generate transcription
         with torch.no_grad():
@@ -163,12 +168,27 @@ def transcribe_audio_file(audio_path, language=None, task="transcribe"):
         )[0]
         
         result = transcription.strip()
-        print(f"Transcription result: '{result}'")
         
         if not result:
             raise Exception("No transcription generated - audio may be silent or unclear")
         
-        return result
+        # For auto-detection, try to get the detected language from the model
+        if not language or not language.strip():
+            try:
+                # Try to extract language information from the model's output
+                # This is a heuristic approach since Whisper doesn't always return language info
+                if hasattr(model, 'config') and hasattr(model.config, 'forced_decoder_ids'):
+                    # Check if we can get language info from the generation
+                    pass
+                
+                # For now, we'll return a generic auto-detected message
+                detected_language = "auto-detected"
+            except Exception as lang_detect_error:
+                detected_language = "auto-detected"
+        else:
+            detected_language = language
+        
+        return result, detected_language
         
     except Exception as e:
         raise Exception(f"Transcription error: {str(e)}")
@@ -178,8 +198,15 @@ def index():
     """Health check endpoint."""
     return jsonify({'status': 'Whisper API is running'})
 
-@app.route('/upload', methods=['POST'])
+@app.route('/upload', methods=['POST', 'OPTIONS'])
 def upload_file():
+    if request.method == 'OPTIONS':
+        # Handle preflight request
+        response = jsonify({'status': 'ok'})
+        response.headers['Access-Control-Allow-Origin'] = 'http://localhost:3000'
+        response.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return response
     """Handle file upload and transcription."""
     try:
         # Check if file was uploaded
@@ -201,7 +228,7 @@ def upload_file():
         language = request.form.get('language', '').strip()
         task = 'transcribe'  # Always transcribe, never translate
         
-        print(f"Received request - Language: '{language}', Task: '{task}'")
+
         
         # Create unique filename with proper extension
         if is_realtime:
@@ -228,7 +255,7 @@ def upload_file():
             return jsonify({'error': 'Uploaded file is empty'}), 400
         
         # Transcribe
-        transcription = transcribe_audio_file(
+        transcription, detected_language = transcribe_audio_file(
             filepath, 
             language=language if language else None, 
             task=task
@@ -237,20 +264,19 @@ def upload_file():
         # Clean up uploaded file
         os.remove(filepath)
         
-        # Determine detected language for response
-        if language:
-            detected_language = language
-        else:
-            # For auto-detection, we'll try to infer the language from the transcription
-            # This is a simple heuristic - in practice, Whisper doesn't always return language info
-            detected_language = 'auto-detected'
-        
-        return jsonify({
+        response_data = {
             'success': True,
             'transcription': transcription,
             'language': detected_language,
             'task': task
-        })
+        }
+        
+        # Create response with proper headers
+        response = jsonify(response_data)
+        response.headers['Access-Control-Allow-Origin'] = 'http://localhost:3000'
+        response.headers['Access-Control-Allow-Methods'] = 'POST, OPTIONS'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        return response
         
     except Exception as e:
         # Clean up file if it exists

@@ -5,6 +5,7 @@ import { Upload, Mic, FileAudio, Copy, Download, Loader2, CheckCircle, AlertCirc
 import axios from 'axios'
 
 interface TranscriptionResult {
+  success: boolean
   transcription: string
   language: string
   task: string
@@ -217,7 +218,7 @@ export default function Home() {
       formData.append('language', language)
       formData.append('task', 'transcribe') // Keep task as 'transcribe' for now
 
-      const response = await axios.post('/api/upload', formData, {
+      const response = await axios.post('http://localhost:5000/upload', formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
         },
@@ -245,7 +246,6 @@ export default function Home() {
       }
       
     } catch (err: any) {
-      console.error('Transcription error:', err)
       let errorMsg = 'Transcription failed'
       
       if (err.response?.data?.error) {
@@ -330,11 +330,22 @@ export default function Home() {
       formData.append('language', language)
       formData.append('task', 'transcribe') // Keep task as 'transcribe' for now
 
-      const response = await axios.post('/api/upload', formData, {
+      const response = await axios.post('http://localhost:5000/upload', formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
         },
+        timeout: 60000, // 60 second timeout
+        withCredentials: false,
       })
+
+      // Validate response structure
+      if (!response.data || typeof response.data !== 'object') {
+        throw new Error('Invalid response format from server')
+      }
+
+      if (!response.data.transcription) {
+        throw new Error('No transcription received from server')
+      }
 
       // Complete progress
       clearInterval(progressInterval)
@@ -350,7 +361,20 @@ export default function Home() {
     } catch (err: any) {
       clearInterval(progressInterval)
       setProgress(0)
-      setError(err.response?.data?.error || 'An error occurred during transcription')
+      
+      let errorMessage = 'An error occurred during transcription'
+      
+      if (err.response?.data?.error) {
+        errorMessage = err.response.data.error
+      } else if (err.code === 'ECONNABORTED') {
+        errorMessage = 'Request timeout - server may be overloaded'
+      } else if (err.code === 'ERR_NETWORK') {
+        errorMessage = 'Network error - check if backend is running'
+      } else if (err.message) {
+        errorMessage = err.message
+      }
+      
+      setError(errorMessage)
       setIsLoading(false)
     }
   }
